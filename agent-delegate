@@ -175,7 +175,7 @@ def exchange(argv, fds, deadline, receive=None):
                         raise InvalidOutput
                     if pipe is proc.stderr:
                         errors.extend(chunk)
-                        if receive is not None and not proc.stdin.closed and FALLBACK.search(errors):
+                        if receive is not None and pending is None and not proc.stdin.closed and FALLBACK.search(errors):
                             raise Refusal("unavailable", "containment_unverified")
                     elif receive is None:
                         output.extend(chunk)
@@ -330,17 +330,17 @@ class Turn:
         return None
 
     def finish(self, code, stderr):
+        if self.session is None:
+            raise Refusal("unavailable", "containment_unverified")
+        if self.message is None:
+            if code != 0 or DENIAL.search(stderr) or FALLBACK.search(stderr):
+                raise Refusal("unavailable", "containment_unverified")
+            return "", None
         result = self.result or {}
         if result.get("denied_actions") or DENIAL.search(stderr):
             raise Refusal("failed", "tool_denied")
         if FALLBACK.search(stderr):
             raise Refusal("failed", "agy_fallback")
-        if self.session is None:
-            raise Refusal("unavailable", "containment_unverified")
-        if self.message is None:
-            if code != 0:
-                raise Refusal("unavailable", "containment_unverified")
-            return "", None
         if code != 0 or result.get("status") == "ERROR":
             raise Refusal("failed", "agy_failed")
         if (result.get("status") != "SUCCESS" or type(result.get("num_turns")) is not int
@@ -442,7 +442,7 @@ def delegate(operation, brief, deadline):
             raise Refusal("unavailable", "containment_unverified") from None
         raise Refusal("failed", "invalid_output") from None
     except OSError:
-        if turn.session is None:
+        if turn.session is None or brief is None:
             raise Refusal("unavailable", "containment_unavailable") from None
         raise Refusal("failed", "agy_failed") from None
 

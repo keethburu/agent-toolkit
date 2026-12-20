@@ -87,6 +87,9 @@ else:
     sid = "fake-conversation"
     if mode == "preflight-stall":
         time.sleep(20)
+    if mode == "pre-init-denial":
+        print("bwrap: Permission denied", file=sys.stderr, flush=True)
+        sys.exit(1)
     if mode == "startup-fallback":
         print("Using the default agent instead", file=sys.stderr, flush=True)
     print(json.dumps({"event": "init", "conversation_id": sid, "init": {
@@ -94,9 +97,27 @@ else:
         "agent": "bounded-text-review", "tools": ["run_command", "write_file"],
         "permission_mode": "strict" if mode != "no-policy" else "request-review", "json_schema": schema,
     }}), flush=True)
+    if mode == "mid-transfer-fallback":
+        first = os.read(0, 1)
+        assert first
+        mark("turn")
+        print("Using the default agent instead", file=sys.stderr, flush=True)
+        time.sleep(0.05)
+        raw = first + sys.stdin.buffer.read()
+        prompt = json.loads(raw)
+        assert prompt["event"] == "user"
+        payload = {"result": "A grounded response."}
+        result = {"status": "SUCCESS", "conversation_id": sid, "num_turns": 1,
+                  "structured_output": payload, "response": json.dumps(payload), "json_schema": schema}
+        print(json.dumps({"event": "result", "result": result}), flush=True)
+        sys.exit(0)
     raw = sys.stdin.readline()
     if not raw:
         mark("no-turn")
+        if mode == "check-denial":
+            print("Permission denied", file=sys.stderr, flush=True)
+        elif mode == "check-fallback":
+            print("Using the default agent instead", file=sys.stderr, flush=True)
         sys.exit(0)
     mark("turn")
     prompt = json.loads(raw)
@@ -201,10 +222,16 @@ class AgentDelegateTest(unittest.TestCase):
     def test_preflight_refuses_before_sending_material(self):
         for case, reason in (("version", "agy_unsupported"), ("unauthenticated", "auth_unavailable"),
                              ("catalog", "model_unavailable"), ("init-model", "model_unverified"),
-                             ("no-policy", "containment_unverified"), ("startup-fallback", "containment_unverified")):
+                             ("no-policy", "containment_unverified"), ("startup-fallback", "containment_unverified"),
+                             ("pre-init-denial", "containment_unverified")):
             with self.subTest(case=case):
                 out = self.run_brief(case)
                 self.assertEqual((out["status"], out["reason"]), ("unavailable", reason))
+                self.assertNotIn("turn", self.trace.read_text().splitlines())
+        for case in ("check-denial", "check-fallback"):
+            with self.subTest(case=case):
+                out = self.invoke("check", scenario=case)
+                self.assertEqual((out["status"], out["reason"]), ("unavailable", "containment_unverified"))
                 self.assertNotIn("turn", self.trace.read_text().splitlines())
 
     def test_unavailable_without_native_auth_or_bwrap(self):
@@ -238,6 +265,13 @@ class AgentDelegateTest(unittest.TestCase):
                 out = self.run_brief(case)
                 self.assertEqual((out["status"], out["reason"]), ("failed", reason))
                 self.assertNotIn("quota", self.trace.read_text().splitlines())
+
+    def test_fallback_after_brief_transfer_starts_reports_failed(self):
+        self.brief.write_text("x" * (100 * 1024))
+        out = self.run_brief("mid-transfer-fallback")
+        self.assertEqual((out["status"], out["reason"]), ("failed", "agy_fallback"))
+        self.assertIn("turn", self.trace.read_text().splitlines())
+        self.assertNotIn("quota", self.trace.read_text().splitlines())
 
     def test_quota_unavailability_does_not_discard_successful_turn(self):
         out = self.run_brief("no-quota")
