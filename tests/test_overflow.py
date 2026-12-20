@@ -99,11 +99,19 @@ class PlanTest(unittest.TestCase):
         self.approval["max_micros"] = 200
         self.quote["project_remaining_micros"] = 199
         self.assertEqual(self.decision()["reason"], "project_budget_exhausted")
-        self.quote["project_remaining_micros"] = 400
-        self.quote["guards"].remove("independent_reaper")
-        self.assertEqual(self.decision()["reason"], "guarded_adapter_unavailable")
         self.quote = quote(self.rules, NOW - 31)
         self.assertEqual(self.decision()["reason"], "quote_stale")
+
+    def test_each_v1_guard_is_required_for_an_offload_proposal(self):
+        # The synthetic quote lists all nine claims from the v1 adapter contract.
+        self.assertEqual(self.decision()["placement"], "offload")
+        guards = self.quote["guards"]
+        for missing in guards:
+            with self.subTest(missing=missing):
+                self.quote["guards"] = [guard for guard in guards if guard != missing]
+                decision = self.decision()
+                self.assertEqual((decision["placement"], decision["reason"]),
+                                 ("defer", "guarded_adapter_unavailable"))
 
     def test_reject_credential_like_dependency_urls(self):
         self.work["dependencies"] = [{"url": "https://example.invalid/a?signature=synthetic", "sha256": "0" * 64}]
@@ -119,6 +127,9 @@ class FakeProvider:
         self.resources = blank()
         self.unfenced = False
         self.fail_start = None
+        self.delay_create = False
+        self.pending_create = None
+        self.retire_requests = []
         self.fail_observe = None
         self.change_during_prepare = None
         self.wrong_owner = False
@@ -147,7 +158,11 @@ class FakeProvider:
             self.case.assertEqual(json.loads(row[2]), run)
             self.case.assertEqual(status(self.case.root)["jobs"][-1]["phase"], "starting")
             self.retired = blank()
-            self.resources.update(servers=[31], firewalls=[32], ssh_keys=[33], primary_ips=[34])
+            created = dict(blank(), servers=[31], firewalls=[32], ssh_keys=[33], primary_ips=[34])
+            if self.delay_create:
+                self.pending_create = created
+                raise Refusal("adapter_timeout")
+            self.resources = created
             if self.fail_start:
                 raise self.fail_start
             return {**scope, "resources": self.resources, "source_cidr": "1.1.1.1/32",
@@ -157,15 +172,19 @@ class FakeProvider:
                 raise self.fail_observe
             return {**scope, "state": self.workload_state, "progress_at": NOW}
         self.case.assertEqual(action, "retire")
+        self.retire_requests.append((run["run_id"], data["manifest"]))
         if self.wrong_owner:
             # A real adapter must identify ownership before deleting anything.
             return self.receipt(dict(scope, owner="other-team"), blank())
-        if self.unfenced:
+        if self.unfenced or self.pending_create is not None:
             return dict(self.receipt(scope, blank()), fenced=False)
         if not self.no_404:
-            self.retired = {k: sorted(set(self.resources[k] + self.retired[k])) for k in EMPTY}
-            self.resources = blank()
+            self.delete_owned()
         return self.receipt(scope, self.resources if self.no_404 else self.retired)
+
+    def delete_owned(self):
+        self.retired = {k: sorted(set(self.resources[k] + self.retired[k])) for k in EMPTY}
+        self.resources = blank()
 
     def receipt(self, scope, owned):
         post = blank()
@@ -265,6 +284,36 @@ class LifecycleTest(unittest.TestCase):
                 self.assertEqual(recovered.cleanup(first_id, reconcile=True)["phase"], "closed")
                 self.assertTrue(verify(self.root, first_id)["zero_residual_billable_resources"])
         self.assertEqual(self.fake.calls.count("start"), 2)
+
+    def test_delayed_create_stays_reserved_until_fenced_receipt_after_reaping(self):
+        self.fake.delay_create = True
+        with self.assertRaisesRegex(Refusal, "adapter_timeout"):
+            self.launch()
+        run_id = status(self.root)["jobs"][0]["run_id"]
+
+        self.assertEqual(self.fake.resources, blank())
+        with self.assertRaisesRegex(Refusal, "cleanup_unverified"):
+            self.control.cleanup("build-a", reconcile=True)
+        with self.assertRaisesRegex(Refusal, "cleanup_unverified"):
+            verify(self.root, "build-a")
+        self.work = job("build-b")
+        with self.assertRaisesRegex(Refusal, "project_slot_reserved"):
+            self.launch()
+
+        # Advance the fixture, without any controller call: the create materializes
+        # after the first reconcile, and a simulated independent reaper deletes it.
+        self.fake.resources, self.fake.pending_create = self.fake.pending_create, None
+        self.fake.delete_owned()
+        recovered = Controller(self.root, self.fake, lambda: self.now)
+        recovered.cleanup("build-a", reconcile=True)
+        self.assertEqual(self.fake.retire_requests, [(run_id, None), (run_id, None)])
+        self.assertEqual(self.fake.calls, ["prepare", "start", "retire", "retire"])
+        with sqlite3.connect(self.root / "ledger.sqlite3") as db:
+            receipt = json.loads(db.execute("SELECT receipt FROM runs WHERE job_id='build-a'").fetchone()[0])
+        expected = dict(blank(), servers=[31], firewalls=[32], ssh_keys=[33], primary_ips=[34])
+        self.assertEqual(receipt["owned"], expected)
+        self.assertEqual(receipt["verified_404"], expected)
+        self.assertTrue(verify(self.root, "build-a")["zero_residual_billable_resources"])
 
     def test_process_loss_after_reservation_stays_blocked_across_restart(self):
         pid = os.fork()
