@@ -1,0 +1,102 @@
+name: Offline CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Offline tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run full unittest discovery without credentials or network
+        run: |
+          home=$(mktemp -d)
+          trap 'rm -rf -- "$home"' EXIT
+          sudo unshare --net -- setpriv \
+            --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs -- \
+            env -i HOME="$home" LANG=C.UTF-8 PATH=/usr/bin:/bin \
+            /usr/bin/python3 -B .github/ci/offline-tests.py
+
+  hygiene:
+    name: Lint, formatting and secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned public tools
+        run: |
+          tools=$(mktemp -d)
+          install_tool() {
+            local url=$1 checksum=$2 member=$3 executable=$4
+            curl --fail --silent --show-error --location --retry 2 -o "$tools/archive.tgz" "$url"
+            printf '%s  %s\n' "$checksum" "$tools/archive.tgz" | sha256sum --check
+            tar -xOzf "$tools/archive.tgz" "$member" > "$tools/$executable"
+            chmod +x "$tools/$executable"
+          }
+          install_tool https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 actionlint actionlint
+          install_tool https://github.com/astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz \
+            eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5 ruff-x86_64-unknown-linux-gnu/ruff ruff
+          install_tool https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gitleaks gitleaks
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Lint workflows and Python
+        run: |
+          actionlint
+          sources=(.)
+          if [[ -f agent-delegate ]]; then sources+=(agent-delegate); fi
+          ruff check --isolated --no-cache --select E9,F,W292 "${sources[@]}"
+      - name: Check formatting and conflict markers
+        if: ${{ !cancelled() }}
+        run: |
+          ruff format --check --isolated --no-cache .github/ci tests/test_offline_ci.py
+          empty_tree=$(git hash-object -t tree /dev/null)
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab diff --check "$empty_tree" HEAD
+      - name: Scan tracked files and reachable history for secrets
+        if: ${{ !cancelled() }}
+        run: |
+          scan=$(mktemp -d)
+          trap 'rm -rf -- "$scan"' EXIT
+          mkdir "$scan/tree"
+          git archive HEAD | tar -xf - -C "$scan/tree"
+          printf '[extend]\nuseDefault = true\n' > "$scan/config.toml"
+          touch "$scan/ignore"
+          flags=(--config "$scan/config.toml" --gitleaks-ignore-path "$scan/ignore" --ignore-gitleaks-allow --redact=100 --no-banner)
+          rc=0
+          gitleaks dir "${flags[@]}" "$scan/tree" || rc=1
+          gitleaks git "${flags[@]}" --log-opts=HEAD . || rc=1
+          exit "$rc"
+
+  required:
+    name: Offline CI required
+    if: ${{ always() }}
+    needs: [tests, hygiene]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require both jobs to succeed
+        env:
+          TESTS: ${{ needs.tests.result }}
+          HYGIENE: ${{ needs.hygiene.result }}
+        run: |
+          printf 'Offline tests: %s\nLint, formatting and secret scan: %s\n' "$TESTS" "$HYGIENE"
+          [[ $TESTS == success && $HYGIENE == success ]]
