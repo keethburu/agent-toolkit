@@ -101,6 +101,12 @@ def binding(policy, adapter_path):
     return {**{k: policy[k] for k in ("owner", "project", "total_micros")}, "adapter": adapter_path}
 
 
+def read_binding(db):
+    row = db.execute("SELECT value FROM binding").fetchone()
+    require(row is not None, "ledger_not_initialized")
+    return decode(row["value"])
+
+
 @contextmanager
 def database(root, *, read_only=False):
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -197,20 +203,16 @@ class Controller:
         return int(self.clock())
 
     def _bound(self, db, policy=None, reservation=None):
-        row = db.execute("SELECT value FROM binding").fetchone()
-        require(row is not None, "ledger_not_initialized")
-        value = decode(row["value"])
+        value = read_binding(db)
         require(value["adapter"] == self.adapter.path, "ownership_mismatch")
         if policy is not None:
+            check_policy(policy)
             require(all(value[k] == v for k, v in binding(policy, self.adapter.path).items()), "ownership_mismatch")
         if reservation is not None:
             require(all(value[k] == reservation[k] for k in ("project", "owner")), "ownership_mismatch")
 
     def launch(self, job, policy, samples, approval, quote):
         """The only create path. samples() rereads trusted host evidence."""
-        result = plan(job, policy, samples(), approval, quote, self.now())
-        if result["placement"] != "offload":
-            return result
         with database(self.root) as db:
             self._bound(db, policy=policy)
             result = plan(job, policy, samples(), approval, quote, self.now())
@@ -276,7 +278,7 @@ class Controller:
                 # Adapter-side progress begins at reservation, while the idle grace
                 # for a first observation begins at readiness.
                 progress = max(row["progress"], progress)
-            except (Refusal, KeyboardInterrupt) as exc:
+            except Refusal as exc:
                 quarantine(db, job_id, exc)
                 raise
             if now >= reservation["deadline"]:
@@ -344,7 +346,7 @@ def view(row):
 
 def status(root):
     with database(root, read_only=True) as db:
-        limit = decode(db.execute("SELECT value FROM binding").fetchone()["value"])["total_micros"]
+        limit = read_binding(db)["total_micros"]
         rows = list(db.execute("SELECT * FROM runs ORDER BY rowid"))
         return {"remaining_micros": limit - sum(row["cost"] for row in rows), "jobs": [view(row) for row in rows]}
 

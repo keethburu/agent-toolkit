@@ -8,7 +8,7 @@ import stat
 import time
 from pathlib import Path
 
-from .control import Adapter, Controller, database, decode, initialize, status, verify
+from .control import Adapter, Controller, database, decode, initialize, read_binding, status, verify
 from .policy import Refusal, canonical, plan, require
 
 
@@ -66,13 +66,10 @@ def watch(controller, job_id):
 
 def execute(args):
     command = args.command
-    if command in ("plan", "start", "run"):
-        job, policy = read_input(args.job), read_input(args.policy)
-        approval, quote = read_input(args.approval), read_input(args.quote)
-        now = args.at if command == "plan" and args.at is not None else int(time.time())
-        proposal = plan(job, policy, read_input(args.capacity), approval, quote, now)
-        if command == "plan" or proposal["placement"] != "offload":
-            return proposal, int(command != "plan" and proposal["placement"] != "local")
+    if command == "plan":
+        now = args.at if args.at is not None else int(time.time())
+        return plan(read_input(args.job), read_input(args.policy), read_input(args.capacity),
+                    read_input(args.approval), read_input(args.quote), now), 0
     root = args.state
     if root is None and os.environ.get("OVERFLOW_STATE"):
         root = Path(os.environ["OVERFLOW_STATE"])
@@ -87,13 +84,13 @@ def execute(args):
         initialize(root, read_input(args.policy), Adapter(args.adapter).path, capacity_path)
         return {"phase": "initialized"}, 0
     with database(root) as db:
-        row = db.execute("SELECT value FROM binding").fetchone()
-        require(row is not None, "ledger_not_initialized")
-        binding = decode(row["value"])
+        binding = read_binding(db)
     controller = Controller(root, Adapter(Path(binding["adapter"])))
     if command in ("start", "run"):
         capacity_path = Path(binding["capacity_path"])
         require(args.capacity.resolve(strict=True) == capacity_path, "untrusted_capacity_source")
+        job, policy = read_input(args.job), read_input(args.policy)
+        approval, quote = read_input(args.approval), read_input(args.quote)
         result = controller.launch(job, policy, lambda: read_input(capacity_path, trusted_capacity=True), approval, quote)
         if "placement" in result:
             return result, int(result["placement"] != "local")

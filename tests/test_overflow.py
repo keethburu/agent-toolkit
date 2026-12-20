@@ -119,6 +119,7 @@ class FakeProvider:
         self.resources = blank()
         self.unfenced = False
         self.fail_start = None
+        self.fail_observe = None
         self.change_during_prepare = None
         self.wrong_owner = False
         self.drift = False
@@ -152,6 +153,8 @@ class FakeProvider:
             return {**scope, "resources": self.resources, "source_cidr": "1.1.1.1/32",
                     "host_key_fingerprint": "SHA256:" + "A" * 43}
         if action == "observe":
+            if self.fail_observe:
+                raise self.fail_observe
             return {**scope, "state": self.workload_state, "progress_at": NOW}
         self.case.assertEqual(action, "retire")
         if self.wrong_owner:
@@ -311,6 +314,31 @@ class LifecycleTest(unittest.TestCase):
         self.control.cleanup("build-a", reconcile=True)
         self.assertTrue(verify(self.root, "build-a")["zero_residual_billable_resources"])
 
+    def test_launch_enforces_binding_before_local_placement(self):
+        self.evidence = lambda: samples(self.now, cpu=4)
+        wrong_policy = dict(self.rules, project="other-project")
+        with self.assertRaisesRegex(Refusal, "ownership_mismatch"):
+            self.control.launch(self.work, wrong_policy, self.evidence,
+                                approved(self.work, wrong_policy, self.now), quote(wrong_policy, self.now))
+
+    def test_interrupt_during_observe_keeps_job_running(self):
+        self.launch()
+        self.fake.fail_observe = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.control.tick("build-a")
+        self.assertEqual(status(self.root)["jobs"][0]["phase"], "running")
+        self.fake.fail_observe = None
+        self.fake.workload_state = "succeeded"
+        self.assertEqual(self.control.tick("build-a")["outcome"], "succeeded")
+        self.assertTrue(verify(self.root, "build-a")["zero_residual_billable_resources"])
+
+    def test_status_refuses_empty_binding_table(self):
+        with database(self.root) as db:
+            with db:
+                db.execute("DELETE FROM binding")
+        with self.assertRaisesRegex(Refusal, "ledger_not_initialized"):
+            status(self.root)
+
 
 class CommandTest(unittest.TestCase):
     def test_plan_is_read_only_without_ledger_or_process(self):
@@ -336,7 +364,8 @@ class CommandTest(unittest.TestCase):
             work, rules = job(), policy()
             now = int(time.time())
             for name, value in [("job", work), ("policy", rules), ("trusted", samples(now)),
-                                ("other", samples(now)), ("approval", approved(work, rules, now)),
+                                ("other", samples(now)), ("other-local", samples(now, cpu=4)),
+                                ("approval", approved(work, rules, now)),
                                 ("quote", quote(rules, now)), ("baseline", blank())]:
                 (root / name).write_text(json.dumps(value), encoding="utf-8")
             (root / "trusted").chmod(0o600)
@@ -386,6 +415,17 @@ class CommandTest(unittest.TestCase):
                                "--approval", root / "approval", "--quote", root / "quote")
 
             self.assertEqual(run(root / "other"), (1, {"error": "untrusted_capacity_source"}))
+            self.assertEqual(run(root / "other-local"), (1, {"error": "untrusted_capacity_source"}))
+            self.assertEqual(command("start", root / "job", root / "policy", root / "other-local",
+                                     "--approval", root / "approval", "--quote", root / "quote"),
+                             (1, {"error": "untrusted_capacity_source"}))
+            (root / "trusted").write_text(json.dumps(samples(now, cpu=4)), encoding="utf-8")
+            (root / "trusted").chmod(0o622)
+            self.assertEqual(run(root / "trusted"), (1, {"error": "untrusted_capacity_source"}))
+            (root / "trusted").chmod(0o600)
+            rc, local_result = run(root / "trusted")
+            self.assertEqual((rc, local_result["placement"]), (0, "local"))
+            (root / "trusted").write_text(json.dumps(samples(now)), encoding="utf-8")
             self.assertFalse((root / "fake-resources").exists())
             rc, result = run(root / "trusted")
             self.assertEqual((rc, result["outcome"]), (0, "succeeded"))
