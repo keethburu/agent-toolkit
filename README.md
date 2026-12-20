@@ -1,6 +1,8 @@
 # agent-toolkit
 Reusable agent skills, infrastructure automation and cross-harness tools.
 
+- [Guarded Hetzner overflow](hetzner_overflow/README.md): deterministic placement, a persistent reservation ledger, and cleanup verification for one-shot public jobs. Includes offline tests and a [thin skill](skills/hetzner-overflow/SKILL.md); live execution requires an independently guarded adapter.
+
 ## Offline CI
 
 Run the full suite from the repository root on Linux with Python 3.12:
