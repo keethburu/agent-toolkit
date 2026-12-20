@@ -1,6 +1,6 @@
 # Guarded Hetzner overflow
 
-A one-shot overflow controller for public, bounded work. It does not execute local jobs, retain an idle VM for the next job, install anything, or ship a live provider adapter. Without an independently guarded adapter, execution is **unavailable**, not a fallback to an ordinary VM helper. The included tests exercise the controller against offline fakes only.
+A one-shot overflow controller for public, bounded work. It does not execute local jobs, retain an idle VM for the next job, install anything, or ship a live provider adapter. Without an independently guarded adapter, execution is **unavailable**, not a fallback to an ordinary VM helper. The included tests exercise the controller against offline fakes only. The [Hetzner capability assessment](hetzner-capability-assessment.md) records why the public provider contract does not establish v1 conformance and what would be required before a separately approved trial.
 
 ## Commands
 
