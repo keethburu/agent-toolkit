@@ -5,9 +5,10 @@ import unittest
 from pathlib import Path
 
 
-# Main can ship CI before either feature lands. Once a feature is in the tree,
-# discovery must find its suite, not just succeed with the other tests.
+# Once a feature is in the tree, discovery must find its suite, not just
+# succeed with the other tests.
 FEATURE_SUITES = {
+    "hetzner_attended": "test_hetzner_attended.py",
     "hetzner_overflow": "test_overflow.py",
     "agent-delegate": "test_agent_delegate.py",
 }

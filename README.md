@@ -2,6 +2,7 @@
 
 Reusable agent skills, infrastructure automation and cross-harness tools.
 
+- [Attended Hetzner jobs](hetzner_attended/README.md): manual one-shot runbook for approved public builds, tests, and proofs, with a pinned compiler job and offline teardown checks.
 - [Guarded Hetzner overflow](hetzner_overflow/README.md): deterministic placement, a persistent reservation ledger, and cleanup verification for one-shot public jobs. Includes offline tests and a [thin skill](skills/hetzner-overflow/SKILL.md); live execution requires an independently guarded adapter.
 
 ## Offline CI
@@ -12,7 +13,7 @@ Run the full suite from the repository root on Linux with Python 3.12:
 python3 -B .github/ci/offline-tests.py
 ```
 
-Put standard-library `unittest` cases in `tests/test_*.py`. Use local fakes for cloud and AI integrations, including error and recovery paths. The test job runs with an empty environment apart from basic runtime settings, a temporary home, and no network. It fails on discovery errors, empty test files, or skipped cases. When `hetzner_overflow/` or `agent-delegate` is present, its corresponding suite must be present and discoverable.
+Put standard-library `unittest` cases in `tests/test_*.py`. Use local fakes for cloud and AI integrations, including error and recovery paths. The test job runs with an empty environment apart from basic runtime settings, a temporary home, and no network. It fails on discovery errors, empty test files, or skipped cases. When `hetzner_attended/`, `hetzner_overflow/`, or `agent-delegate` is present, its corresponding suite must be present and discoverable.
 
 The hygiene job lints workflows with actionlint and Python with Ruff. It checks Ruff formatting for the CI Python files and whitespace and conflict markers across tracked files, without requiring the feature branches to reformat their code. Gitleaks scans the checked-out tree and its reachable history. These checks do not rewrite files or need credentials for external services. Tool downloads use versioned public releases and verified digests.
 
