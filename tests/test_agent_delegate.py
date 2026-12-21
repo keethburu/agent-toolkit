@@ -1,11 +1,15 @@
+import importlib.machinery
+import importlib.util
 import json
 import os
+import selectors
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 CLI = Path(__file__).resolve().parents[1] / "agent-delegate"
@@ -272,6 +276,45 @@ class AgentDelegateTest(unittest.TestCase):
         self.assertEqual((out["status"], out["reason"]), ("failed", "agy_fallback"))
         self.assertIn("turn", self.trace.read_text().splitlines())
         self.assertNotIn("quota", self.trace.read_text().splitlines())
+
+    def test_queued_zero_byte_brief_aborts_before_write_on_separate_cycle_fallback(self):
+        loader = importlib.machinery.SourceFileLoader("agent_delegate_under_test", str(CLI))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        class StagedSelector(selectors.DefaultSelector):
+            def __init__(self):
+                super().__init__()
+                self.read_pipes = []
+                self.first_read_done = False
+
+            def register(self, fileobj, events, data=None):
+                if events == selectors.EVENT_READ:
+                    self.read_pipes.append(fileobj)
+                return super().register(fileobj, events, data)
+
+            def select(self, timeout=None):
+                stderr_pipe = self.read_pipes[1] if len(self.read_pipes) > 1 else None
+                while True:
+                    ready = super().select(timeout)
+                    if not self.first_read_done and stderr_pipe is not None:
+                        without_stderr = [ev for ev in ready if ev[0].fileobj is not stderr_pipe]
+                        if without_stderr:
+                            self.first_read_done = True
+                            return without_stderr
+                        time.sleep(0.005)
+                        continue
+                    return ready
+
+        (self.root / "scenario").write_text("startup-fallback")
+        self.trace.unlink(missing_ok=True)
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(mod.selectors, "DefaultSelector", StagedSelector):
+            with self.assertRaises(mod.Refusal) as ctx:
+                mod.delegate("investigate", "/literal\nsource @not-an-attachment\n", time.monotonic() + 5)
+        self.assertEqual((ctx.exception.status, ctx.exception.reason), ("unavailable", "containment_unverified"))
+        self.assertNotIn("turn", self.trace.read_text().splitlines())
 
     def test_quota_unavailability_does_not_discard_successful_turn(self):
         out = self.run_brief("no-quota")

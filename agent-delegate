@@ -146,6 +146,7 @@ def exchange(argv, fds, deadline, receive=None):
     )
     output, errors, line = bytearray(), bytearray(), bytearray()
     pending = None
+    sent = False
     count = 0
     try:
         with selectors.DefaultSelector() as selector:
@@ -161,6 +162,8 @@ def exchange(argv, fds, deadline, receive=None):
                     pipe = key.fileobj
                     if pipe is proc.stdin:
                         written = os.write(pipe.fileno(), pending[:65536])
+                        if written > 0:
+                            sent = True
                         pending = pending[written:]
                         if not pending:
                             selector.unregister(pipe)
@@ -175,7 +178,7 @@ def exchange(argv, fds, deadline, receive=None):
                         raise InvalidOutput
                     if pipe is proc.stderr:
                         errors.extend(chunk)
-                        if receive is not None and pending is None and not proc.stdin.closed and FALLBACK.search(errors):
+                        if receive is not None and not sent and not proc.stdin.closed and FALLBACK.search(errors):
                             raise Refusal("unavailable", "containment_unverified")
                     elif receive is None:
                         output.extend(chunk)
