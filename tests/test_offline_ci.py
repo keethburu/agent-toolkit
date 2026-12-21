@@ -45,6 +45,7 @@ class OfflineCITest(unittest.TestCase):
 
     def test_each_feature_requires_real_discovered_cases(self):
         for source, filename in (
+            ("hetzner_attended", "test_hetzner_attended.py"),
             ("hetzner_overflow", "test_overflow.py"),
             ("agent-delegate", "test_agent_delegate.py"),
         ):
