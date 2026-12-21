@@ -2,6 +2,8 @@
 
 Reusable agent skills, infrastructure automation and cross-harness tools.
 
+- [Productive autonomy](docs/productive-autonomy.md): strategic objective and measures for unattended agent execution.
+
 - [Guarded Hetzner overflow](hetzner_overflow/README.md): deterministic placement, a persistent reservation ledger, and cleanup verification for one-shot public jobs. Includes offline tests and a [thin skill](skills/hetzner-overflow/SKILL.md); live execution requires an independently guarded adapter.
 
 ## Offline CI
